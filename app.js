@@ -283,6 +283,9 @@ async function onQrRead(rawQr, studentId) {
     await countdown(3);
     const photo = await capturePhoto();
     flash();
+    // Safari 対策：写真はバイト列（ArrayBuffer）にして保存する。変換できなければ従来どおり Blob で保存する。
+    let photoBuf = null;
+    try { photoBuf = await photo.arrayBuffer(); } catch (error) { console.warn(error); }
     const capturedAt = new Date();
     const eventId = crypto.randomUUID();
     const punch = {
@@ -294,12 +297,13 @@ async function onQrRead(rawQr, studentId) {
       rawQr,
       studentId,
       name: "",
-      photo,
       photoReference: `${eventId}-${type}.jpg`,
       status: "pending",
       attempts: 0,
       error: ""
     };
+    if (photoBuf) punch.photoBuf = photoBuf;
+    else punch.photo = photo;
     await putPunch(punch); // 先に iPad へ保存（通信に失敗しても写真は残る）
     setStatus("記録しています…");
     const result = navigator.onLine ? await sendPunch(punch) : punch;
@@ -436,6 +440,9 @@ async function refreshAdmin() {
 
 const STATUS_LABEL = { sent: "送信済", pending: "未送信", rejected: "記録不可" };
 
+// 保存されている写真を Blob として取り出す（新形式：バイト列／旧形式：Blob のどちらにも対応）
+const photoBlob = (punch) => punch.photoBuf ? new Blob([punch.photoBuf], { type: "image/jpeg" }) : punch.photo;
+
 async function renderPhotos() {
   const list = $("#photo-list");
   list.querySelectorAll("img").forEach((img) => URL.revokeObjectURL(img.src));
@@ -447,7 +454,7 @@ async function renderPhotos() {
     const item = document.createElement("figure");
     item.className = `photo-item ${punch.status}`;
     const img = document.createElement("img");
-    img.src = URL.createObjectURL(punch.photo);
+    img.src = URL.createObjectURL(photoBlob(punch));
     img.alt = "";
     const caption = document.createElement("figcaption");
     caption.textContent = `${punch.time} ${TYPE_LABEL[punch.attendanceType]} ${punch.name || punch.studentId} [${STATUS_LABEL[punch.status]}]`;
@@ -460,12 +467,12 @@ async function renderPhotos() {
 
 function showViewer(punch) {
   const img = $("#viewer-img");
-  img.src = URL.createObjectURL(punch.photo);
+  img.src = URL.createObjectURL(photoBlob(punch));
   $("#viewer-caption").textContent = `${punch.date} ${punch.time} ${TYPE_LABEL[punch.attendanceType]} ${punch.name || ""} 学籍番号${punch.studentId} [${STATUS_LABEL[punch.status]}] ${punch.status !== "sent" ? punch.error || "" : ""}\n写真照合ID: ${punch.photoReference}`;
   $("#viewer").hidden = false;
 }
 
-// 写真を読み出す。直接読めない場合は、表示できる経路で一度描き直して取り出す（Safari対策）
+// 旧形式（Blob）の写真を読み出す。直接読めない場合は、表示できる経路で一度描き直して取り出す（Safari対策）
 async function photoBytes(blob) {
   try {
     return new Uint8Array(await blob.arrayBuffer());
@@ -494,21 +501,31 @@ async function exportDay() {
   const punches = (await punchesByIndex("date", date)).sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
   const csvRows = [["日付", "時刻", "打刻種別", "学籍番号", "氏名", "送信状態", "写真ファイル", "event_id", "エラー"]];
   const files = [];
+  let unreadable = 0;
   for (const punch of punches) {
-    files.push({ name: `${date}/${punch.photoReference}`, data: await photoBytes(punch.photo) });
-    csvRows.push([punch.date, punch.time, TYPE_LABEL[punch.attendanceType], punch.studentId, punch.name, STATUS_LABEL[punch.status], punch.photoReference, punch.eventId, punch.status === "sent" ? "" : punch.error]);
+    let data = null;
+    try {
+      data = punch.photoBuf ? new Uint8Array(punch.photoBuf) : await photoBytes(punch.photo);
+    } catch (error) {
+      console.warn(error);
+      unreadable++;
+    }
+    if (data) files.push({ name: `${date}/${punch.photoReference}`, data });
+    csvRows.push([punch.date, punch.time, TYPE_LABEL[punch.attendanceType], punch.studentId, punch.name, STATUS_LABEL[punch.status], data ? punch.photoReference : "（写真を読み出せませんでした）", punch.eventId, punch.status === "sent" ? "" : punch.error]);
   }
+  const notice = () => { if (unreadable) alert(`${unreadable}件の写真を読み出せませんでした。一覧CSVには記録があります。`); };
   const csv = "\uFEFF" + csvRows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
   files.push({ name: `${date}/一覧.csv`, data: new TextEncoder().encode(csv) });
   const zip = new File([buildZip(files)], `出退勤写真_${date}.zip`, { type: "application/zip" });
   if (navigator.canShare?.({ files: [zip] })) {
-    try { await navigator.share({ files: [zip], title: zip.name }); return; } catch (error) { if (error.name === "AbortError") return; }
+    try { await navigator.share({ files: [zip], title: zip.name }); notice(); return; } catch (error) { if (error.name === "AbortError") return; }
   }
   const link = document.createElement("a");
   link.href = URL.createObjectURL(zip);
   link.download = zip.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  notice();
 }
 
 async function deleteDay() {
