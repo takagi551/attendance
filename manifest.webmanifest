@@ -1,0 +1,11 @@
+{
+  "name": "出退勤記録",
+  "short_name": "出退勤",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#edf4f7",
+  "theme_color": "#0b4f6c",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
