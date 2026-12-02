@@ -465,6 +465,29 @@ function showViewer(punch) {
   $("#viewer").hidden = false;
 }
 
+// 写真を読み出す。直接読めない場合は、表示できる経路で一度描き直して取り出す（Safari対策）
+async function photoBytes(blob) {
+  try {
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (firstError) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      const fresh = await new Promise((resolve, reject) =>
+        c.toBlob((b) => (b ? resolve(b) : reject(new Error("写真の変換に失敗しました。"))), "image/jpeg", 0.9));
+      return new Uint8Array(await fresh.arrayBuffer());
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
 async function exportDay() {
   const date = $("#date-select").value;
   if (!date) return;
