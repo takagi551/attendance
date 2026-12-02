@@ -495,7 +495,7 @@ async function exportDay() {
   const csvRows = [["日付", "時刻", "打刻種別", "学籍番号", "氏名", "送信状態", "写真ファイル", "event_id", "エラー"]];
   const files = [];
   for (const punch of punches) {
-    files.push({ name: `${date}/${punch.photoReference}`, data: new Uint8Array(await punch.photo.arrayBuffer()) });
+    files.push({ name: `${date}/${punch.photoReference}`, data: await photoBytes(punch.photo) });
     csvRows.push([punch.date, punch.time, TYPE_LABEL[punch.attendanceType], punch.studentId, punch.name, STATUS_LABEL[punch.status], punch.photoReference, punch.eventId, punch.status === "sent" ? "" : punch.error]);
   }
   const csv = "\uFEFF" + csvRows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
