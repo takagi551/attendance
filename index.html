@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#0b4f6c">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="出退勤">
+    <meta name="apple-mobile-web-app-title" content="出席管理録">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src https://script.google.com https://script.googleusercontent.com; style-src 'self'; script-src 'self'; base-uri 'none'">
-    <title>出退勤記録</title>
+    <title>出席管理録</title>
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
@@ -20,7 +20,7 @@
       <header class="kiosk-header">
         <div>
           <p class="eyebrow">ATTENDANCE</p>
-          <h1>出退勤記録</h1>
+          <h1>出席管理録</h1>
         </div>
         <div class="header-right">
           <div id="clock" class="clock">--:--</div>
@@ -29,29 +29,30 @@
         </div>
       </header>
 
-      <section class="attendance-type" aria-label="打刻種別">
-        <button type="button" class="type-button selected" data-type="clock_in" aria-pressed="true">出勤</button>
-        <button type="button" class="type-button" data-type="clock_out" aria-pressed="false">退勤</button>
+      <section class="attendance-type" aria-label="登録の種類">
+        <button type="button" class="type-button selected" data-type="clock_in" aria-pressed="true">出席登録</button>
+        <button type="button" class="type-button" data-type="clock_out" aria-pressed="false">退室登録</button>
       </section>
 
       <section class="camera-card">
         <div class="camera-frame">
           <video id="camera" muted autoplay playsinline></video>
           <canvas id="work-canvas" hidden></canvas>
-          <div id="countdown" class="countdown" hidden></div>
           <div id="flash" class="flash" hidden></div>
-          <div id="camera-guide" class="camera-guide">「受付を開始」を押してください</div>
+          <div id="camera-guide" class="camera-guide">「打刻を開始」を押してください</div>
         </div>
-        <p id="status" class="status" aria-live="polite">カメラを使用します。</p>
+        <p id="status" class="status" aria-live="polite">「打刻を開始」を押してください。</p>
         <div id="result" class="result" hidden>
+          <div id="result-mark" class="result-mark"></div>
           <img id="result-photo" alt="">
           <div>
             <p id="result-type" class="result-type"></p>
-            <p id="result-name" class="result-name"></p>
+            <p id="result-id" class="result-name"></p>
             <p id="result-time" class="result-time"></p>
           </div>
         </div>
-        <button id="start-button" class="primary-button" type="button">受付を開始</button>
+        <button id="start-button" class="primary-button" type="button">打刻を開始</button>
+        <button id="cancel-button" class="secondary-button wide" type="button" hidden>やめる</button>
       </section>
     </main>
 
@@ -96,6 +97,12 @@
               <select id="set-camera">
                 <option value="user">前面カメラ（iPadをスタンドに置く）</option>
                 <option value="environment">背面カメラ</option>
+              </select>
+            </label>
+            <label>カメラの動作
+              <select id="set-cammode">
+                <option value="stop">毎回止める（標準）</option>
+                <option value="keep">起動したままにする（許可の確認が毎回出る場合）</option>
               </select>
             </label>
             <label>新しい管理PIN（変更する場合のみ）<input id="set-pin" type="password" inputmode="numeric" autocomplete="off"></label>

@@ -1,6 +1,6 @@
 // アプリ本体をキャッシュし、通信が切れても画面を開けるようにします。
 // ファイルを更新したら CACHE の番号を上げてください。
-const CACHE = "attendance-ipad-v3";
+const CACHE = "attendance-ipad-v4";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "jsQR.js", "manifest.webmanifest", "icon.svg"];
 
 self.addEventListener("install", (event) => {

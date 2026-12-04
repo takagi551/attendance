@@ -1,8 +1,8 @@
 "use strict";
 
 /* =========================================================
- * iPad 単体版 出退勤記録
- *  - 1台のカメラで QR 読取 → カウントダウン → 顔写真撮影
+ * iPad 単体版 出席管理録
+ *  - 「打刻を開始」でカメラ起動 → QR読取と同時に写真を保存 → カメラ停止
  *  - 写真は iPad 内（IndexedDB）に保存
  *  - 打刻は Google Apps Script へ直接送信。失敗時は自動で再送
  * ========================================================= */
@@ -10,15 +10,19 @@
 const $ = (selector) => document.querySelector(selector);
 const QR_PATTERN = /^UTATT1\|([0-9]{7})\|[A-Za-z0-9_-]{12}$/;
 const RESULT_SECONDS = 4;          // 結果表示の秒数
-const SAME_QR_IGNORE_MS = 15000;   // 同じQRを続けて読んだ場合に無視する時間
+const SCAN_TIMEOUT_MS = 30000;     // QRが読めないままカメラを止めるまでの時間
+const NG_HINT_MS = 2500;           // 別のQRをかざしたときのNG表示の長さ
 const RETRY_INTERVAL_MS = 60000;   // 未送信の自動再送間隔
-const TYPE_LABEL = { clock_in: "出勤", clock_out: "退勤" };
+const TYPE_LABEL = { clock_in: "出席登録", clock_out: "退室登録" };
+const GUIDE_IDLE = "「打刻を開始」を押してください";
+const GUIDE_SCAN = "職員証のQRコードをカメラにかざしてください";
 
 /* ---------------- 設定 ---------------- */
 const settings = {
   get url() { return localStorage.getItem("att.url") || ""; },
   get key() { return localStorage.getItem("att.key") || ""; },
   get camera() { return localStorage.getItem("att.camera") || "user"; },
+  get camMode() { return localStorage.getItem("att.camMode") || "stop"; },
   get pin() { return localStorage.getItem("att.pin") || "1234"; },
   save(values) {
     for (const [name, value] of Object.entries(values)) {
@@ -61,7 +65,6 @@ const req = (request) => new Promise((resolve, reject) => {
   request.onerror = () => reject(request.error);
 });
 const putPunch = (punch) => tx("readwrite", (store) => { store.put(punch); });
-const getPunch = (eventId) => tx("readonly", (store) => req(store.get(eventId)));
 const punchesByIndex = (index, value) => tx("readonly", (store) => req(store.index(index).getAll(value)));
 const deletePunch = (eventId) => tx("readwrite", (store) => { store.delete(eventId); });
 const allDates = () => tx("readonly", (store) => new Promise((resolve, reject) => {
@@ -164,17 +167,15 @@ async function updateQueueBadge() {
   badge.textContent = `未送信 ${count}件`;
 }
 
-/* ---------------- カメラ・受付 ---------------- */
+/* ---------------- カメラ ---------------- */
 const video = $("#camera");
 const canvas = $("#work-canvas");
 let stream = null;
-let attendanceType = "clock_in";
-let mode = "idle"; // idle | scanning | busy
-let lastQr = { value: "", at: 0 };
 let wakeLock = null;
 
 async function openCamera() {
-  if (stream) return;
+  video.classList.remove("video-off");
+  if (stream) { await video.play().catch(() => {}); return; }
   const facingMode = settings.camera;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -194,6 +195,15 @@ function stopCamera() {
   if (stream) stream.getTracks().forEach((track) => track.stop());
   stream = null;
   video.srcObject = null;
+}
+
+// 読取が終わったらカメラを止める。「起動したままにする」設定のときは、画面だけ暗くする。
+function releaseCamera() {
+  if (settings.camMode === "keep" && stream) {
+    video.classList.add("video-off");
+    return;
+  }
+  stopCamera();
 }
 
 function cameraErrorMessage(error) {
@@ -219,38 +229,116 @@ async function keepAwake() {
   } catch { /* 非対応端末では iPad の「自動ロック: なし」で対応 */ }
 }
 
-async function startKiosk() {
+/* ---------------- 受付の流れ ---------------- */
+let attendanceType = "clock_in";
+let mode = "idle"; // idle（待機） | busy（起動中・記録中） | scanning（QR待ち） | result（結果表示）
+let scanId = 0;
+let scanDeadline = 0;
+let ngUntil = 0;
+let resultTimer = null;
+
+function goIdle() {
+  clearTimeout(resultTimer);
+  mode = "idle";
+  $("#result").hidden = true;
+  $("#camera-guide").textContent = GUIDE_IDLE;
+  $("#camera-guide").classList.remove("ng");
+  $("#camera-guide").hidden = false;
+  $("#start-button").hidden = false;
+  $("#cancel-button").hidden = true;
+  setStatus("「打刻を開始」を押してください。");
+}
+
+// 結果を表示したあと、一定時間で待機画面に戻る（その間も次の人が「打刻を開始」を押せる）
+function scheduleIdle() {
+  mode = "result";
+  $("#start-button").hidden = false;
+  $("#cancel-button").hidden = true;
+  clearTimeout(resultTimer);
+  resultTimer = setTimeout(goIdle, RESULT_SECONDS * 1000);
+}
+
+async function startScan() {
+  if (mode === "busy" || mode === "scanning") return;
   if (!window.isSecureContext) return setStatus("このページは https:// で開く必要があります。", "error");
   if (!navigator.mediaDevices?.getUserMedia || !window.jsQR) return setStatus("このブラウザではカメラまたはQR読取を利用できません。", "error");
   if (!settings.url || !settings.key) return setStatus("最初に右上の ⚙ から設定してください。", "error");
+  clearTimeout(resultTimer);
+  mode = "busy";
+  $("#result").hidden = true;
   $("#start-button").hidden = true;
+  $("#cancel-button").hidden = true;
+  $("#camera-guide").textContent = "カメラを起動しています…";
+  $("#camera-guide").classList.remove("ng");
+  $("#camera-guide").hidden = false;
   setStatus("カメラを起動しています…");
   try {
     await openCamera();
     await keepAwake();
     navigator.storage?.persist?.().catch(() => {});
-    readyToScan();
   } catch (error) {
     console.error(error);
-    $("#start-button").hidden = false;
+    releaseCamera();
+    goIdle();
     setStatus(cameraErrorMessage(error), "error");
+    return;
+  }
+  beginScanning();
+}
+
+function beginScanning() {
+  mode = "scanning";
+  scanId++;
+  scanDeadline = Date.now() + SCAN_TIMEOUT_MS;
+  ngUntil = 0;
+  $("#camera-guide").textContent = GUIDE_SCAN;
+  $("#camera-guide").classList.remove("ng");
+  $("#camera-guide").hidden = false;
+  $("#cancel-button").hidden = false;
+  setStatus(`${TYPE_LABEL[attendanceType]}：QRコードをカメラにかざしてください。`);
+  const id = scanId;
+  requestAnimationFrame((t) => scanFrame(t, id));
+}
+
+function cancelScan() {
+  scanId++;
+  releaseCamera();
+  goIdle();
+}
+
+function showNgHint() {
+  const fresh = !ngUntil;
+  ngUntil = Date.now() + NG_HINT_MS;
+  if (fresh) {
+    $("#camera-guide").textContent = "NG　もう一度かざしてください";
+    $("#camera-guide").classList.add("ng");
+    setStatus("出席管理用のQRコードではありません。", "error");
+    beep(220, 0.25);
   }
 }
 
-function readyToScan() {
-  mode = "scanning";
-  $("#result").hidden = true;
-  $("#camera-guide").textContent = "職員証のQRコードをカメラにかざしてください";
-  $("#camera-guide").hidden = false;
-  setStatus(`${TYPE_LABEL[attendanceType]}の受付中です。`);
-  requestAnimationFrame(scanFrame);
+function clearNgHint() {
+  ngUntil = 0;
+  $("#camera-guide").textContent = GUIDE_SCAN;
+  $("#camera-guide").classList.remove("ng");
+  setStatus(`${TYPE_LABEL[attendanceType]}：QRコードをカメラにかざしてください。`);
+}
+
+function onScanTimeout() {
+  scanId++;
+  releaseCamera();
+  beep(220, 0.4);
+  renderResult({ kind: "error", line: "もう一度かざしてください" });
+  setStatus("QRコードを読み取れませんでした。もう一度「打刻を開始」を押してください。", "error");
+  scheduleIdle();
 }
 
 let lastScan = 0;
-function scanFrame(now) {
-  if (mode !== "scanning") return;
+function scanFrame(now, id) {
+  if (mode !== "scanning" || id !== scanId) return;
+  if (Date.now() > scanDeadline) return onScanTimeout();
   // 1秒に約8回だけ解析して、iPadの発熱を抑えます。
-  if (now - lastScan < 120 || !video.videoWidth) return requestAnimationFrame(scanFrame);
+  if (now - lastScan < 120 || !video.videoWidth) return requestAnimationFrame((t) => scanFrame(t, id));
   lastScan = now;
   const scale = Math.min(1, 640 / video.videoWidth);
   canvas.width = Math.round(video.videoWidth * scale);
@@ -260,30 +348,34 @@ function scanFrame(now) {
   const code = window.jsQR(context.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: "attemptBoth" });
   if (code?.data) {
     const match = QR_PATTERN.exec(code.data);
-    if (!match) {
-      setStatus("出退勤用のQRコードではありません。", "error");
-    } else if (code.data === lastQr.value && Date.now() - lastQr.at < SAME_QR_IGNORE_MS) {
-      setStatus("この方は先ほど受付済みです。", "");
-    } else {
+    if (match) {
       onQrRead(code.data, match[1]);
       return;
     }
+    showNgHint();
+  } else if (ngUntil && Date.now() > ngUntil) {
+    clearNgHint();
   }
-  requestAnimationFrame(scanFrame);
+  requestAnimationFrame((t) => scanFrame(t, id));
 }
 
 async function onQrRead(rawQr, studentId) {
   mode = "busy";
-  lastQr = { value: rawQr, at: Date.now() };
-  beep(880);
+  scanId++;
   const type = attendanceType;
+  // QRと顔が映っている今の画面をそのまま写真にして、すぐカメラを止める
+  let photoPromise;
+  try { photoPromise = capturePhoto(); } catch (error) { photoPromise = Promise.reject(error); }
+  flash();
+  releaseCamera();
+  beep(880);
+  $("#cancel-button").hidden = true;
+  $("#start-button").hidden = true;
+  $("#camera-guide").hidden = true;
+  setStatus("確認しています…");
   try {
-    $("#camera-guide").textContent = "カメラを見てください。撮影します";
-    setStatus(`学籍番号 ${studentId} を読み取りました。`);
-    await countdown(3);
-    const photo = await capturePhoto();
-    flash();
-    // Safari 対策：写真はバイト列（ArrayBuffer）にして保存する。変換できなければ従来どおり Blob で保存する。
+    const photo = await photoPromise;
+    // Safari 対策：写真はバイト列（ArrayBuffer）にして保存する。変換できなければ Blob で保存する。
     let photoBuf = null;
     try { photoBuf = await photo.arrayBuffer(); } catch (error) { console.warn(error); }
     const capturedAt = new Date();
@@ -305,52 +397,51 @@ async function onQrRead(rawQr, studentId) {
     if (photoBuf) punch.photoBuf = photoBuf;
     else punch.photo = photo;
     await putPunch(punch); // 先に iPad へ保存（通信に失敗しても写真は残る）
-    setStatus("記録しています…");
     const result = navigator.onLine ? await sendPunch(punch) : punch;
     showResult(result, photo);
   } catch (error) {
     console.error(error);
     beep(220, 0.4);
-    setStatus(error.message || "処理に失敗しました。もう一度お試しください。", "error");
+    renderResult({ kind: "error", label: TYPE_LABEL[type], line: "もう一度かざしてください" });
+    setStatus(`${error.message || "処理に失敗しました。"}もう一度「打刻を開始」を押してください。`, "error");
   } finally {
     updateQueueBadge();
-    await wait(RESULT_SECONDS * 1000);
-    if (mode === "busy") readyToScan();
+    scheduleIdle();
   }
+}
+
+// 結果の表示。kind: success（OK）／warn（OK・未送信）／error（NG）
+function renderResult({ kind, label = "", line = "", time = "", photo = null }) {
+  $("#result").className = `result ${kind}`;
+  $("#result-mark").textContent = kind === "error" ? "NG" : "OK";
+  $("#result-type").textContent = label;
+  $("#result-id").textContent = line;
+  $("#result-time").textContent = time;
+  const img = $("#result-photo");
+  if (photo) {
+    img.hidden = false;
+    img.onload = (e) => URL.revokeObjectURL(e.target.src);
+    img.src = URL.createObjectURL(photo);
+  } else {
+    img.hidden = true;
+  }
+  $("#camera-guide").hidden = true;
+  $("#result").hidden = false;
 }
 
 function showResult(punch, photo) {
   const label = TYPE_LABEL[punch.attendanceType];
-  $("#result-photo").src = URL.createObjectURL(photo);
-  $("#result-photo").onload = (e) => URL.revokeObjectURL(e.target.src);
-  $("#result-type").textContent = label;
-  $("#result-time").textContent = punch.time;
-  $("#camera-guide").hidden = true;
-  $("#result").hidden = false;
   if (punch.status === "sent") {
-    $("#result-name").textContent = `${punch.name} さん`;
-    $("#result").className = "result success";
+    renderResult({ kind: "success", label, line: `学籍番号 ${punch.studentId}`, time: punch.time, photo });
     setStatus(`${label}を記録しました。`, "success");
   } else if (punch.status === "rejected") {
-    $("#result-name").textContent = `学籍番号 ${punch.studentId}`;
-    $("#result").className = "result error";
     beep(220, 0.4);
-    setStatus(punch.error || "記録できませんでした。", "error");
+    renderResult({ kind: "error", label, line: "もう一度かざしてください", time: punch.time, photo });
+    setStatus(`${punch.error || "記録できませんでした。"}（学籍番号 ${punch.studentId}）もう一度かざしてください。`, "error");
   } else {
-    $("#result-name").textContent = `学籍番号 ${punch.studentId}`;
-    $("#result").className = "result warn";
+    renderResult({ kind: "warn", label, line: `学籍番号 ${punch.studentId}`, time: punch.time, photo });
     setStatus(`${label}をiPadに保存しました。通信が戻ると自動で送信します。`, "warn");
   }
-}
-
-async function countdown(seconds) {
-  const element = $("#countdown");
-  element.hidden = false;
-  for (let i = seconds; i > 0; i--) {
-    element.textContent = i;
-    await wait(700);
-  }
-  element.hidden = true;
 }
 
 function flash() {
@@ -391,7 +482,7 @@ function beep(frequency, duration = 0.15) {
 
 /* ---------------- 管理画面 ---------------- */
 function openAdmin() {
-  mode = mode === "scanning" ? "idle" : mode;
+  if (mode === "scanning") cancelScan();
   $("#admin").hidden = false;
   $("#pin-area").hidden = false;
   $("#admin-body").hidden = true;
@@ -402,7 +493,6 @@ function openAdmin() {
 
 function closeAdmin() {
   $("#admin").hidden = true;
-  if (stream) readyToScan();
 }
 
 async function unlockAdmin() {
@@ -415,6 +505,7 @@ async function unlockAdmin() {
   $("#set-url").value = settings.url;
   $("#set-key").value = settings.key;
   $("#set-camera").value = settings.camera;
+  $("#set-cammode").value = settings.camMode;
   $("#set-pin").value = "";
   $("#settings-message").textContent = "";
   await refreshAdmin();
@@ -499,7 +590,7 @@ async function exportDay() {
   const date = $("#date-select").value;
   if (!date) return;
   const punches = (await punchesByIndex("date", date)).sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
-  const csvRows = [["日付", "時刻", "打刻種別", "学籍番号", "氏名", "送信状態", "写真ファイル", "event_id", "エラー"]];
+  const csvRows = [["日付", "時刻", "登録の種類", "学籍番号", "氏名", "送信状態", "写真ファイル", "event_id", "エラー"]];
   const files = [];
   let unreadable = 0;
   for (const punch of punches) {
@@ -516,7 +607,7 @@ async function exportDay() {
   const notice = () => { if (unreadable) alert(`${unreadable}件の写真を読み出せませんでした。一覧CSVには記録があります。`); };
   const csv = "\uFEFF" + csvRows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
   files.push({ name: `${date}/一覧.csv`, data: new TextEncoder().encode(csv) });
-  const zip = new File([buildZip(files)], `出退勤写真_${date}.zip`, { type: "application/zip" });
+  const zip = new File([buildZip(files)], `出席管理写真_${date}.zip`, { type: "application/zip" });
   if (navigator.canShare?.({ files: [zip] })) {
     try { await navigator.share({ files: [zip], title: zip.name }); notice(); return; } catch (error) { if (error.name === "AbortError") return; }
   }
@@ -553,11 +644,10 @@ async function saveSettings() {
     $("#settings-message").textContent = "PINは4〜8桁の数字にしてください。";
     return;
   }
-  const cameraChanged = $("#set-camera").value !== settings.camera;
-  settings.save({ url, key: $("#set-key").value.trim(), camera: $("#set-camera").value, pin: newPin || undefined });
+  const cameraChanged = $("#set-camera").value !== settings.camera || $("#set-cammode").value !== settings.camMode;
+  settings.save({ url, key: $("#set-key").value.trim(), camera: $("#set-camera").value, camMode: $("#set-cammode").value, pin: newPin || undefined });
   if (cameraChanged) stopCamera();
-  $("#settings-message").textContent = "保存しました。" + (cameraChanged ? "受付に戻り「受付を開始」を押してください。" : "");
-  if (cameraChanged) $("#start-button").hidden = false;
+  $("#settings-message").textContent = "保存しました。" + (cameraChanged ? "カメラの設定は、次の打刻から反映されます。" : "");
 }
 
 async function testConnection() {
@@ -643,10 +733,11 @@ document.querySelectorAll(".type-button").forEach((button) => {
       item.classList.toggle("selected", selected);
       item.setAttribute("aria-pressed", String(selected));
     });
-    if (mode === "scanning") setStatus(`${TYPE_LABEL[attendanceType]}の受付中です。`);
+    if (mode === "scanning") setStatus(`${TYPE_LABEL[attendanceType]}：QRコードをカメラにかざしてください。`);
   });
 });
-$("#start-button").addEventListener("click", startKiosk);
+$("#start-button").addEventListener("click", startScan);
+$("#cancel-button").addEventListener("click", () => { if (mode === "scanning") cancelScan(); });
 $("#admin-open").addEventListener("click", openAdmin);
 $("#admin-close").addEventListener("click", closeAdmin);
 $("#pin-submit").addEventListener("click", unlockAdmin);
@@ -674,6 +765,7 @@ setInterval(() => {
 }, 1000);
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js").catch(console.warn);
+goIdle();
 updateQueueBadge();
 resendPending();
 if (!settings.url || !settings.key) setStatus("最初に右上の ⚙ から設定してください（初期PIN: 1234）。", "warn");

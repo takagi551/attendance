@@ -1,6 +1,6 @@
 {
-  "name": "出退勤記録",
-  "short_name": "出退勤",
+  "name": "出席管理録",
+  "short_name": "出席管理録",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

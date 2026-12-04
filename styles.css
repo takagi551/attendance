@@ -29,8 +29,9 @@ h1 { margin: 0; font-size: 1.8rem; }
 .camera-frame { position: relative; flex: 1; min-height: 240px; overflow: hidden; border-radius: 12px; background: #102a43; }
 video { display: block; width: 100%; height: 100%; object-fit: cover; }
 video.mirror { transform: scaleX(-1); }
+video.video-off { visibility: hidden; }
 .camera-guide { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 12px 20px; border-radius: 12px; background: rgb(0 0 0 / 70%); color: #fff; text-align: center; font-size: 1.3rem; font-weight: 700; }
-.countdown { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 10rem; font-weight: 800; text-shadow: 0 4px 24px rgb(0 0 0 / 60%); }
+.camera-guide.ng { background: #b42318; }
 .flash { position: absolute; inset: 0; background: #fff; }
 
 .status { min-height: 1.6em; margin: 12px 4px 8px; color: #334e68; font-size: 1.2rem; line-height: 1.5; }
@@ -42,6 +43,10 @@ video.mirror { transform: scaleX(-1); }
 .result.success { border-color: #12b76a; background: #ecfdf3; }
 .result.warn { border-color: #f79009; background: #fffaeb; }
 .result.error { border-color: #f04438; background: #fef3f2; }
+.result-mark { flex: none; display: grid; place-items: center; width: 110px; height: 90px; border-radius: 12px; background: #667085; color: #fff; font-size: 2.6rem; font-weight: 800; }
+.result.success .result-mark { background: #12b76a; }
+.result.warn .result-mark { background: #f79009; }
+.result.error .result-mark { background: #f04438; }
 .result img { width: 120px; height: 90px; object-fit: cover; border-radius: 8px; }
 .result p { margin: 0; }
 .result-type { font-size: 1.1rem; font-weight: 700; color: #486581; }
@@ -51,6 +56,7 @@ video.mirror { transform: scaleX(-1); }
 .primary-button, .secondary-button, .danger-button { min-height: 60px; border-radius: 12px; cursor: pointer; font-weight: 800; font-size: 1.2rem; }
 .primary-button { width: 100%; border: 0; background: #0b4f6c; color: #fff; }
 .secondary-button { border: 2px solid #0b4f6c; background: #fff; color: #0b4f6c; padding: 0 18px; }
+.secondary-button.wide { width: 100%; }
 .danger-button { border: 0; background: #b42318; color: #fff; padding: 0 18px; }
 .small { width: auto; min-height: 44px; padding: 0 16px; font-size: 1rem; }
 
